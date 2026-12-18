@@ -74,6 +74,11 @@ impl Root {
 
     /// Disposes of all the resources held on by this root and resets the state.
     pub fn reinit(&'static self) {
+        // Set this root as the global root while disposing, so that cleanup
+        // callbacks can use APIs that require a global root (e.g. `untrack`),
+        // just like they can when a child scope is disposed from inside the root.
+        let prev = Root::set_global(Some(self));
+
         // Dispose the root node.
         NodeHandle(self.root_node.get(), self).dispose();
 
@@ -86,9 +91,8 @@ impl Root {
         self.batch_depth.set(0);
 
         // Create a new root node.
-        Root::set_global(Some(self));
         let root_node = create_child_scope(|| {});
-        Root::set_global(None);
+        Root::set_global(prev);
         self.root_node.set(root_node.0);
         self.current_node.set(root_node.0);
     }
@@ -596,6 +600,20 @@ mod tests {
             scope.dispose();
             assert!(cleanup_called.get());
         });
+    }
+
+    #[test]
+    fn cleanup_on_root_dispose_can_untrack() {
+        // Regression test for #879: disposing the root itself (rather than a
+        // child scope) used to panic with "no root found" if a cleanup
+        // callback called `untrack`.
+        let root = create_root(|| {
+            let s = create_signal(1);
+            on_cleanup(move || {
+                assert_eq!(untrack(|| s.get()), 1);
+            });
+        });
+        root.dispose();
     }
 
     #[test]
