@@ -189,10 +189,14 @@ impl ViewHtmlNode for DomNode {
         } else {
             let node = self.raw.clone().unchecked_into::<web_sys::Element>();
             create_effect(move || {
-                assert!(
-                    js_sys::Reflect::set(&node, &name.as_ref().into(), &value.get_clone())
-                        .unwrap_throw()
-                )
+                let key: JsValue = name.as_ref().into();
+                let new_value = value.get_clone();
+                // Writing back the value the property already holds is redundant, and for
+                // `input[type=file]` a non-empty `value` write throws InvalidStateError.
+                if js_sys::Reflect::get(&node, &key).is_ok_and(|current| current == new_value) {
+                    return;
+                }
+                assert!(js_sys::Reflect::set(&node, &key, &new_value).unwrap_throw())
             });
         }
     }
