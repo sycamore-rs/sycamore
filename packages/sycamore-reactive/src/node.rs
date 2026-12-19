@@ -116,8 +116,10 @@ impl NodeHandle {
             Self(child, self.1).dispose();
         }
 
-        // Clear context values.
-        self.1.nodes.borrow_mut()[self.0].context.clear();
+        // Clear context values. Node might already have been disposed by a cleanup callback.
+        if let Some(node) = self.1.nodes.borrow_mut().get_mut(self.0) {
+            node.context.clear();
+        }
     }
 
     /// Run a closure under this reactive node.
@@ -166,6 +168,36 @@ mod tests {
             memo.dispose();
             assert!(root.nodes.borrow().get(memo.id).is_none());
             assert_eq!(root.nodes.borrow()[signal.id].dependents, vec![]);
+        });
+    }
+
+    /// Regression test for <https://github.com/sycamore-rs/sycamore/issues/878>
+    #[test]
+    fn issue_878_cleanup_can_dispose_own_scope() {
+        let _ = create_root(|| {
+            let scope = create_child_scope(|| {
+                let scope = use_current_scope();
+                on_cleanup(move || scope.dispose());
+            });
+            scope.dispose();
+
+            let root = Root::global();
+            assert!(root.nodes.borrow().get(scope.0).is_none());
+        });
+    }
+
+    /// Regression test for <https://github.com/sycamore-rs/sycamore/issues/878>
+    #[test]
+    fn issue_878_cleanup_can_dispose_parent_scope() {
+        let _ = create_root(|| {
+            let parent = create_child_scope(|| {});
+            let child =
+                parent.run_in(|| create_child_scope(|| on_cleanup(move || parent.dispose())));
+            child.dispose();
+
+            let root = Root::global();
+            assert!(root.nodes.borrow().get(child.0).is_none());
+            assert!(root.nodes.borrow().get(parent.0).is_none());
         });
     }
 }
