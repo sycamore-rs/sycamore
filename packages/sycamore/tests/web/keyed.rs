@@ -563,6 +563,41 @@ fn unmount_disposes_a_list_built_outside_its_mount_scope() {
 }
 
 #[wasm_bindgen_test]
+fn issue_717_updates_changed_row_with_same_key() {
+    let _ = create_root(|| {
+        let rows = create_signal(vec![(1, "a"), (2, "b"), (3, "c")]);
+
+        let view = move || {
+            view! {
+                ul {
+                    Keyed(
+                        list=rows,
+                        view=|(_, text)| view! {
+                            li { (text) }
+                        },
+                        key=|(id, _)| *id,
+                    )
+                }
+            }
+        };
+
+        sycamore::render_in_scope(view, &test_container());
+
+        let p = query("ul");
+        assert_text_content!(p, "abc");
+        let first = query("li");
+
+        rows.set(vec![(1, "a"), (2, "x"), (3, "c")]);
+        assert_text_content!(p, "axc");
+        assert_eq!(query("li"), first, "unchanged row should be retained");
+
+        rows.set(vec![(3, "y"), (1, "a"), (2, "x")]);
+        assert_text_content!(p, "yax");
+        assert_eq!(query("li:nth-of-type(2)"), first);
+    });
+}
+
+#[wasm_bindgen_test]
 fn issue_795_keyed() {
     let _ = create_root(|| {
         let count = create_signal(vec!['b', 'c', 'g', 'e', 'f', 'd', 'h']);

@@ -10,7 +10,8 @@ use crate::*;
 ///
 /// The mapped `Vec` is lazily computed, meaning that it's value will only be updated when
 /// requested. Modifications to the input `Vec` are diffed using keys to prevent recomputing values
-/// that have not changed.
+/// that have not changed. An item that is no longer equal to the previous item with the same key is
+/// recomputed.
 ///
 /// This function is the underlying utility behind `Keyed`.
 ///
@@ -121,14 +122,19 @@ where
             for i in start..end {
                 let item = &items[i];
                 let key = key_fn(item);
-                if let Some(j) = new_indices.get(&key).copied() {
-                    // Moved. j is index of item in new_items.
-                    mapped_tmp[j] = Some(mapped[i].clone());
-                    disposers_tmp[j] = disposers[i].take();
-                    new_indices_next[j - start].and_then(|j| new_indices.insert(key, j));
-                } else {
-                    // Create new.
-                    disposers[i].take().unwrap().dispose();
+                // j is index of item with the same key in new_items. Every index is only used once.
+                let j = new_indices.remove(&key);
+                if let Some(next) = j.and_then(|j| new_indices_next[j - start]) {
+                    new_indices.insert(key, next);
+                }
+                match j {
+                    // Moved.
+                    Some(j) if *item == new_items[j] => {
+                        mapped_tmp[j] = Some(mapped[i].clone());
+                        disposers_tmp[j] = disposers[i].take();
+                    }
+                    // Removed, or changed in which case it is created again in step 2.
+                    _ => disposers[i].take().unwrap().dispose(),
                 }
             }
 
@@ -401,6 +407,120 @@ mod tests {
 
             a.set(vec![]);
             assert_eq!(counter.get(), 3);
+        });
+    }
+
+    /// Regression test for <https://github.com/sycamore-rs/sycamore/issues/717>
+    #[test]
+    fn issue_717_keyed_should_update_changed_items() {
+        let _ = create_root(|| {
+            let a = create_signal(vec![("a", 1), ("b", 2), ("c", 3)]);
+            let mapped = map_keyed(a, |x| x.1 * 2, |x| x.0);
+            assert_eq!(mapped.get_clone(), vec![2, 4, 6]);
+
+            a.set(vec![("a", 0), ("b", 0), ("c", 0)]);
+            assert_eq!(mapped.get_clone(), vec![0, 0, 0]);
+
+            // Moved and changed at the same time.
+            a.set(vec![("c", 5), ("a", 0), ("b", 4)]);
+            assert_eq!(mapped.get_clone(), vec![10, 0, 8]);
+        });
+    }
+
+    type Item = (char, i32);
+
+    /// Create a list keyed by the first element of each item. The returned closure updates the list
+    /// and returns the items that were created and the items that were cleaned up.
+    fn keyed_list() -> impl Fn(Vec<Item>) -> (Vec<Item>, Vec<Item>) {
+        let created = create_signal(Vec::new());
+        let removed = create_signal(Vec::new());
+        let list = create_signal(Vec::<Item>::new());
+        let mapped = map_keyed(
+            list,
+            move |x| {
+                created.update_silent(|created| created.push(x));
+                on_cleanup(move || removed.update_silent(|removed| removed.push(x)));
+                x
+            },
+            |x| x.0,
+        );
+
+        move |items| {
+            list.set(items.clone());
+            assert_eq!(mapped.get_clone(), items);
+            (created.take_silent(), removed.take_silent())
+        }
+    }
+
+    #[test]
+    fn keyed_recreate_only_changed_items() {
+        let _ = create_root(|| {
+            let update = keyed_list();
+            update(vec![('a', 1), ('b', 1), ('c', 1), ('d', 1)]);
+
+            // Nothing changed.
+            assert_eq!(
+                update(vec![('a', 1), ('b', 1), ('c', 1), ('d', 1)]),
+                (vec![], vec![])
+            );
+            // Changed in place.
+            assert_eq!(
+                update(vec![('a', 1), ('b', 2), ('c', 1), ('d', 1)]),
+                (vec![('b', 2)], vec![('b', 1)])
+            );
+            // Every item moved but only one of them changed.
+            assert_eq!(
+                update(vec![('d', 1), ('c', 2), ('a', 1), ('b', 2)]),
+                (vec![('c', 2)], vec![('c', 1)])
+            );
+            // Changed while other items are added and removed.
+            assert_eq!(
+                update(vec![('e', 1), ('b', 2), ('d', 2), ('f', 1), ('c', 2)]),
+                (vec![('e', 1), ('d', 2), ('f', 1)], vec![('d', 1), ('a', 1)])
+            );
+            // The remaining items are only cleaned up now.
+            assert_eq!(
+                update(vec![]),
+                (
+                    vec![],
+                    vec![('e', 1), ('b', 2), ('d', 2), ('f', 1), ('c', 2)]
+                )
+            );
+        });
+    }
+
+    /// Items with the same key are matched in order.
+    #[test]
+    fn keyed_duplicate_keys() {
+        let _ = create_root(|| {
+            let update = keyed_list();
+            update(vec![('a', 1), ('b', 1), ('b', 2), ('c', 1)]);
+
+            // Moved but not changed.
+            assert_eq!(
+                update(vec![('c', 1), ('b', 1), ('b', 2), ('a', 1)]),
+                (vec![], vec![])
+            );
+            // Only the second duplicate changed.
+            assert_eq!(
+                update(vec![('a', 1), ('b', 1), ('b', 3), ('c', 1)]),
+                (vec![('b', 3)], vec![('b', 2)])
+            );
+            // The second duplicate is removed.
+            assert_eq!(
+                update(vec![('c', 1), ('b', 1), ('a', 1)]),
+                (vec![], vec![('b', 3)])
+            );
+            // Equal duplicates do not share a scope.
+            assert_eq!(
+                update(vec![('a', 1), ('b', 1), ('b', 1), ('c', 1)]),
+                (vec![('b', 1)], vec![])
+            );
+            assert_eq!(
+                update(vec![('c', 1), ('b', 1), ('a', 1)]),
+                (vec![], vec![('b', 1)])
+            );
+            assert_eq!(update(vec![]), (vec![], vec![('c', 1), ('b', 1), ('a', 1)]));
         });
     }
 
