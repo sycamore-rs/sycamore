@@ -114,14 +114,15 @@ impl RoutePath {
                         match next_segment {
                             Segment::Param(next_param) => {
                                 let mut capture = Vec::new();
-                                for next_path in &mut paths {
+                                loop {
+                                    // No match if the path ends before `next_param`.
+                                    let next_path = paths.next()?;
                                     if next_path == next_param {
-                                        captures.push(Capture::DynSegments(capture));
                                         break;
-                                    } else {
-                                        capture.push(next_path);
                                     }
+                                    capture.push(*next_path);
                                 }
+                                captures.push(Capture::DynSegments(capture));
                             }
                             _ => unreachable!("segment following DynSegments cannot be dynamic"),
                         }
@@ -332,6 +333,17 @@ mod tests {
     }
 
     #[test]
+    fn dyn_segments_with_missing_trailing_segment() {
+        let route = RoutePath::new(vec![
+            Param("id".to_string()),
+            DynSegments,
+            Param("end".to_string()),
+        ]);
+        check("/id", route.clone(), None);
+        check("/id/a/b/c", route, None);
+    }
+
+    #[test]
     fn dyn_segments_can_capture_zero_segments() {
         check(
             "/",
@@ -525,6 +537,33 @@ mod tests {
                 Routes::match_route(&Routes::default(), &["path", "1", "end", "2"]),
                 Routes::NotFound
             );
+        }
+
+        #[test]
+        fn router_dyn_segments_missing_end_tries_next_route() {
+            #[derive(Debug, PartialEq, Eq, Route)]
+            enum Routes {
+                #[to("/files/<path..>/edit")]
+                Edit { path: Vec<String> },
+                #[to("/files/<path..>")]
+                View { path: Vec<String> },
+                #[not_found]
+                NotFound,
+            }
+
+            assert_eq!(
+                Routes::default().match_path("/files/a/b/edit"),
+                Routes::Edit {
+                    path: vec!["a".to_string(), "b".to_string()]
+                }
+            );
+            assert_eq!(
+                Routes::default().match_path("/files/a/b"),
+                Routes::View {
+                    path: vec!["a".to_string(), "b".to_string()]
+                }
+            );
+            assert_eq!(Routes::default().match_path("/other"), Routes::NotFound);
         }
 
         #[test]
