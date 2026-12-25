@@ -403,6 +403,38 @@ fn two_way_bind_to_props() {
 }
 
 #[wasm_bindgen_test]
+fn two_way_bind_file_input_value() {
+    let _ = create_root(|| {
+        let value = create_signal(String::new());
+
+        let node = view! {
+            input(r#type="file", bind_value=value)
+        };
+
+        sycamore::render_in_scope(|| node, &test_container());
+        let input: HtmlInputElement = query_into("input");
+
+        // Choose a file, as a user would.
+        sycamore::web::js_sys::Function::new_with_args(
+            "input",
+            "const dt = new DataTransfer(); dt.items.add(new File(['x'], 'a.txt')); input.files = dt.files;",
+        )
+        .call1(&wasm_bindgen::JsValue::NULL, &input)
+        .unwrap();
+        assert!(input.value().ends_with("a.txt"));
+
+        // What the bound input handler does with the chosen file. Before the fix this write-back
+        // threw InvalidStateError and unwrap_throw panicked.
+        value.set(input.value());
+        assert!(input.value().ends_with("a.txt"));
+
+        // Setting the signal to "" still clears the file input.
+        value.set(String::new());
+        assert_eq!(input.value(), "");
+    });
+}
+
+#[wasm_bindgen_test]
 fn two_way_bind_to_value_as_number() {
     let _ = create_root(|| {
         let value = create_signal(1.0);
